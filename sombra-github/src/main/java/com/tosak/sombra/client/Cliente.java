@@ -1,5 +1,6 @@
 package com.tosak.sombra.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
@@ -30,12 +31,17 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
+import org.lwjgl.glfw.GLFW;
+
 import java.util.*;
 
 @Mod.EventBusSubscriber(modid = SombraMod.ID, value = Dist.CLIENT)
 public class Cliente {
     private static final Set<Integer> VOANDO = new HashSet<>(), MOVENDO = new HashSet<>();
     private static final Map<Integer, Integer> LASER = new HashMap<>(); // id -> ticks restantes
+    private static final Map<Integer, Integer> CORTES = new HashMap<>();
+    private static final List<double[]> EFEITO_CORTE = new ArrayList<>(); // x,y,z,nascimento,semente
+    private static int relogio;
     private static final Map<String, String> TOCANDO = new HashMap<>();
     private static boolean voo, pulava, segurava, turbo;
     private static int toque, passo, prazo;
@@ -45,13 +51,15 @@ public class Cliente {
     private static final Set<Integer> INCLINADOS = new HashSet<>();
     private static final Map<Integer, Integer> OCUPADO = new HashMap<>();
 
-    public static void estado(int id, int tipo) {
+    public static void estado(int id, int tipo, double x, double y, double z) {
         switch (tipo) {
             case 0 -> VOANDO.remove(id);
             case 1 -> VOANDO.add(id);
             case 2 -> LASER.put(id, 60);
             case 3 -> MOVENDO.add(id);
             case 4 -> MOVENDO.remove(id);
+            case 6 -> CORTES.put(id, 36);
+            case 7 -> EFEITO_CORTE.add(new double[]{x, y, z, relogio, Math.random() * Math.PI * 2});
         }
     }
 
@@ -73,10 +81,11 @@ public class Cliente {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer eu = mc.player;
         if (eu == null || mc.level == null) {
-            VOANDO.clear(); MOVENDO.clear(); LASER.clear(); TOCANDO.clear(); voo = false; segurava = false;
+            VOANDO.clear(); MOVENDO.clear(); LASER.clear(); CORTES.clear(); EFEITO_CORTE.clear(); TOCANDO.clear(); voo = false; segurava = false;
             return;
         }
         if (mc.isPaused()) return;
+        relogio++;
         boolean veste = SombraMod.usando(eu);
 
         // telecinesia e laser
@@ -87,6 +96,10 @@ public class Cliente {
 
         // código: W, botão direito, B (até 2 s entre cada)
         boolean w = mc.screen == null && mc.options.keyUp.isDown(), uso = mc.screen == null && mc.options.keyUse.isDown();
+        long janela = mc.getWindow().getWindow();
+        boolean ctrl = InputConstants.isKeyDown(janela, GLFW.GLFW_KEY_LEFT_CONTROL)
+                || InputConstants.isKeyDown(janela, GLFW.GLFW_KEY_RIGHT_CONTROL);
+        if (veste && !voo && ctrl && uso && !usoAntes) Rede.enviar(Rede.CORTES);
         boolean b = false;
         while (Registro.FURIA.consumeClick()) b = true;
         if (prazo > 0 && --prazo == 0) passo = 0;
@@ -132,9 +145,12 @@ public class Cliente {
                             dir.x * 0.6, dir.y * 0.6, dir.z * 0.6);
                 }
             }
+            boolean rompendo = rapido && mc.screen == null && mc.options.keyUse.isDown();
+            if (rompendo) Rede.enviar(Rede.ROMPER);
+            eu.noPhysics = rompendo;
             turbo = rapido;
             if (turbo) mc.level.addParticle(ParticleTypes.CLOUD, eu.getX(), eu.getY() + 0.5, eu.getZ(), 0, 0, 0);
-        } else turbo = false;
+        } else { turbo = false; eu.noPhysics = false; }
 
         for (AbstractClientPlayer p : mc.level.players()) {
             boolean usa = SombraMod.usando(p);
@@ -156,7 +172,7 @@ public class Cliente {
             inc[1] += (alvoInc - inc[1]) * 0.25F;
             tocar(p, Registro.CONTORCER, usa && !voa ? (ocupado || andando ? "contorcer_livre" : "contorcer") : null);
             tocar(p, Registro.VOO, voa ? (ocupado ? voando + "_livre" : voando) : null);
-            tocar(p, Registro.ACAO, laser > 0 ? "laser" : MOVENDO.contains(p.getId()) ? "mover" : null);
+            tocar(p, Registro.ACAO, laser > 0 ? "laser" : CORTES.containsKey(p.getId()) || MOVENDO.contains(p.getId()) ? "mover" : null);
             if (usa && !p.isInvisible() && !(p == eu && mc.options.getCameraType().isFirstPerson())) {
                 var r = p.getRandom();
                 for (int i = 0; i < 2; i++) {
@@ -169,6 +185,9 @@ public class Cliente {
         velYAnterior = eu.getDeltaMovement().y;
         LASER.replaceAll((id, t) -> t - 1);
         LASER.values().removeIf(t -> t <= 0);
+        CORTES.replaceAll((id, t) -> t - 1);
+        CORTES.values().removeIf(t -> t <= 0);
+        EFEITO_CORTE.removeIf(e -> relogio - e[3] > 9);
     }
 
     @SubscribeEvent
@@ -207,7 +226,7 @@ public class Cliente {
 
     @SubscribeEvent
     public static void desenhar(RenderLevelStageEvent ev) {
-        if (ev.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || LASER.isEmpty()) return;
+        if (ev.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || (LASER.isEmpty() && EFEITO_CORTE.isEmpty())) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
         float pt = ev.getPartialTick();
@@ -238,7 +257,30 @@ public class Cliente {
             }
             pose.popPose();
         });
+        // cortes no ar: laminas pretas no alvo
+        VertexConsumer vc2 = buffer.getBuffer(tipo);
+        for (double[] e : EFEITO_CORTE) {
+            float idade = (relogio - (float) e[3] + pt) / 9F;
+            if (idade < 0 || idade > 1) continue;
+            float escala = (float) Math.sin(Math.PI * idade);
+            int alfa = (int) (255 * (1 - idade * 0.6));
+            PoseStack pose = ev.getPoseStack();
+            pose.pushPose();
+            pose.translate(e[0] - cam.x, e[1] - cam.y, e[2] - cam.z);
+            pose.mulPose(Axis.YP.rotation((float) e[4]));
+            pose.mulPose(Axis.ZP.rotationDegrees(-35));
+            float comp = 1.5F * escala, larg = 0.16F * escala;
+            quad(vc2, pose, -comp, 0, 0, -comp * 0.4F, larg, 0, comp * 0.4F, larg, 0, comp, 0, 0, 0, 0, 0, alfa);
+            quad(vc2, pose, -comp, 0, 0, comp * 0.4F, larg, 0, -comp * 0.4F, larg, 0, comp, 0, 0, 0, 0, 0, alfa);
+            pose.popPose();
+        }
         buffer.endBatch(tipo);
+    }
+
+    private static void quad(VertexConsumer vc, PoseStack pose, float x1, float y1, float z1, float x2, float y2, float z2,
+                             float x3, float y3, float z3, float x4, float y4, float z4, int r, int g, int b, int a) {
+        v(vc, pose, x1, y1, z1, r, g, b, a); v(vc, pose, x2, y2, z2, r, g, b, a);
+        v(vc, pose, x3, y3, z3, r, g, b, a); v(vc, pose, x4, y4, z4, r, g, b, a);
     }
 
     /** Caixa ao longo do eixo Z, de z0 a z1, com meia largura s. */

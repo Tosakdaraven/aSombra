@@ -27,6 +27,7 @@ public class Poderes {
     private static class Dados {
         Entity preso; double dist; int laser; long proximoLaser; boolean voando; long furiaAte, proximaFuria;
         double yAnterior = Double.NaN, dyAnterior; long pousouEm = -999, proximoImpacto;
+        Vec3 posAnterior; double velocidade; int cortesRestantes, corteTimer; long proximoCortes; Entity alvoCorte; Vec3 pontoCorte;
     }
     private static final UUID FORCA = UUID.fromString("2f0f6c1e-9c1a-4d5b-8a2e-5b7d1c3e9a40");
     private static final Map<UUID, Dados> DADOS = new HashMap<>();
@@ -49,6 +50,8 @@ public class Poderes {
                 aviso(p, "Força sombria: +10 por 2 minutos");
                 som(p, SoundEvents.WARDEN_ROAR);
             }
+            case Rede.ROMPER -> romper(p, d);
+            case Rede.CORTES -> cortes(p, d);
             case Rede.LASER -> {
                 long agora = p.level().getGameTime();
                 if (d.laser > 0) return;
@@ -126,6 +129,13 @@ public class Poderes {
         if (d.voando) p.resetFallDistance();
         if (!Double.isNaN(d.yAnterior)) d.dyAnterior = p.getY() - d.yAnterior;
         d.yAnterior = p.getY();
+        if (d.posAnterior != null) d.velocidade = p.position().distanceTo(d.posAnterior);
+        d.posAnterior = p.position();
+        if (d.cortesRestantes > 0 && --d.corteTimer <= 0) {
+            aplicarCorte(p, d);
+            d.cortesRestantes--;
+            d.corteTimer = 6;
+        }
 
         if (d.preso != null) {
             if (!d.preso.isAlive() || d.preso.level() != p.level()) { d.preso = null; Rede.avisar(p, 4); }
@@ -199,6 +209,64 @@ public class Poderes {
         som(p, SoundEvents.GENERIC_EXPLODE);
         som(p, SoundEvents.ANVIL_LAND);
         p.resetFallDistance();
+    }
+
+    /** Voando na velocidade do som segurando o botão direito: quebra tudo pela frente. */
+    private static void romper(ServerPlayer p, Dados d) {
+        if (!d.voando || d.velocidade < 1.2 || !p.mayBuild()) return;
+        ServerLevel m = p.serverLevel();
+        Vec3 centro = p.getEyePosition().add(p.getLookAngle().scale(2.6));
+        BlockPos meio = BlockPos.containing(centro);
+        int raio = 3;
+        for (BlockPos pos : BlockPos.betweenClosed(meio.offset(-raio, -raio, -raio), meio.offset(raio, raio, raio))) {
+            if (Vec3.atCenterOf(pos).distanceTo(centro) > 2.6) continue;
+            BlockState estado = m.getBlockState(pos);
+            if (estado.isAir() || estado.hasBlockEntity()) continue;
+            float dureza = estado.getDestroySpeed(m, pos);
+            if (dureza < 0) continue;
+            m.destroyBlock(pos.immutable(), false, p);
+        }
+        m.sendParticles(ParticleTypes.SQUID_INK, centro.x, centro.y, centro.z, 6, 1, 1, 1, 0.05);
+    }
+
+    /** CTRL + botão direito sem voar: estende a mão e lança 5 cortes no ar no alvo mirado. */
+    private static void cortes(ServerPlayer p, Dados d) {
+        if (d.voando) return;
+        long agora = p.level().getGameTime();
+        if (agora < d.proximoCortes) { aviso(p, "Cortes em " + ((d.proximoCortes - agora + 19) / 20) + "s"); return; }
+        d.proximoCortes = agora + 80;
+        Vec3 olho = p.getEyePosition(), fim = olho.add(p.getLookAngle().scale(32));
+        BlockHitResult bloco = p.level().clip(new ClipContext(olho, fim, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
+        Vec3 ate = bloco.getType() == HitResult.Type.MISS ? fim : bloco.getLocation();
+        EntityHitResult ent = ProjectileUtil.getEntityHitResult(p.level(), p, olho, ate,
+                p.getBoundingBox().expandTowards(ate.subtract(olho)).inflate(1),
+                e -> !e.isSpectator() && e.isPickable() && !(e instanceof ServerPlayer o && !p.canHarmPlayer(o)));
+        d.alvoCorte = ent != null ? ent.getEntity() : null;
+        d.pontoCorte = ate;
+        d.cortesRestantes = 5;
+        d.corteTimer = 0;
+        Rede.avisar(p, 6);
+        som(p, SoundEvents.PLAYER_ATTACK_SWEEP);
+    }
+
+    private static void aplicarCorte(ServerPlayer p, Dados d) {
+        ServerLevel m = p.serverLevel();
+        Vec3 pos = d.alvoCorte != null && d.alvoCorte.isAlive()
+                ? d.alvoCorte.position().add(0, d.alvoCorte.getBbHeight() / 2, 0) : d.pontoCorte;
+        if (pos == null) return;
+        if (d.alvoCorte instanceof LivingEntity alvo && alvo.isAlive()) {
+            alvo.invulnerableTime = 0;
+            alvo.hurt(m.damageSources().indirectMagic(p, p), 7F);
+        } else {
+            for (LivingEntity e : m.getEntitiesOfClass(LivingEntity.class, new AABB(pos, pos).inflate(1.6),
+                    e -> e != p && e.isAlive() && !p.isAlliedTo(e))) {
+                e.invulnerableTime = 0;
+                e.hurt(m.damageSources().indirectMagic(p, p), 7F);
+            }
+        }
+        Rede.efeito(p, 7, pos);
+        m.sendParticles(ParticleTypes.SQUID_INK, pos.x, pos.y, pos.z, 14, 0.7, 0.7, 0.7, 0.08);
+        som(p, SoundEvents.PLAYER_ATTACK_SWEEP);
     }
 
     private static void aviso(ServerPlayer p, String s) { p.displayClientMessage(Component.literal(s), true); }
