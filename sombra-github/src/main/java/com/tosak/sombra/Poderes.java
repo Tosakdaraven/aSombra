@@ -1,0 +1,149 @@
+package com.tosak.sombra;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.*;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+
+import java.util.*;
+
+public class Poderes {
+    private static class Dados {
+        Entity preso; double dist; int laser; long proximoLaser; boolean voando;
+    }
+    private static final Map<UUID, Dados> DADOS = new HashMap<>();
+
+    static void acao(ServerPlayer p, int acao) {
+        Dados d = DADOS.computeIfAbsent(p.getUUID(), k -> new Dados());
+        if (acao == Rede.SOLTAR) { soltar(p, d, false); return; }
+        if (acao == Rede.POUSAR) { pousar(p, d); return; }
+        if (!SombraMod.usando(p) || p.isSpectator()) return;
+        switch (acao) {
+            case Rede.PEGAR -> pegar(p, d);
+            case Rede.LANCAR -> soltar(p, d, true);
+            case Rede.VOAR -> { d.voando = true; p.getAbilities().mayfly = true; Rede.avisar(p, 1); }
+            case Rede.LASER -> {
+                long agora = p.level().getGameTime();
+                if (agora < d.proximoLaser || d.laser > 0) return;
+                d.proximoLaser = agora + 160;
+                d.laser = 60; // 20 ticks canalizando + 40 de disparo
+                som(p, SoundEvents.WARDEN_SONIC_CHARGE);
+                Rede.avisar(p, 2);
+            }
+        }
+    }
+
+    private static void pegar(ServerPlayer p, Dados d) {
+        soltar(p, d, false);
+        Vec3 olho = p.getEyePosition(), fim = olho.add(p.getLookAngle().scale(32));
+        BlockHitResult bloco = p.level().clip(new ClipContext(olho, fim, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
+        Vec3 ate = bloco.getType() == HitResult.Type.MISS ? fim : bloco.getLocation();
+        EntityHitResult ent = ProjectileUtil.getEntityHitResult(p.level(), p, olho, ate,
+                p.getBoundingBox().expandTowards(ate.subtract(olho)).inflate(1),
+                e -> !e.isSpectator() && e.isPickable() && !(e instanceof ServerPlayer o && !p.canHarmPlayer(o)));
+        if (ent != null) {
+            d.preso = ent.getEntity();
+            d.preso.stopRiding();
+        } else if (bloco.getType() == HitResult.Type.BLOCK) {
+            BlockPos pos = bloco.getBlockPos();
+            BlockState estado = p.level().getBlockState(pos);
+            if (!p.mayBuild() || !p.level().mayInteract(p, pos) || estado.hasBlockEntity()
+                    || estado.getDestroySpeed(p.level(), pos) < 0) return;
+            FallingBlockEntity caindo = FallingBlockEntity.fall(p.serverLevel(), pos, estado);
+            caindo.setNoGravity(true);
+            d.preso = caindo;
+        } else return;
+        d.dist = Math.max(3, Math.min(16, p.distanceTo(d.preso)));
+        Rede.avisar(p, 3);
+    }
+
+    private static void soltar(ServerPlayer p, Dados d, boolean lancar) {
+        Entity e = d.preso;
+        if (e == null) return;
+        d.preso = null;
+        e.setNoGravity(false);
+        if (lancar) {
+            e.setDeltaMovement(p.getLookAngle().scale(2.8));
+            som(p, SoundEvents.WARDEN_ATTACK_IMPACT);
+        } else e.setDeltaMovement(Vec3.ZERO);
+        e.hurtMarked = true;
+        Rede.avisar(p, 4);
+    }
+
+    private static void pousar(ServerPlayer p, Dados d) {
+        if (!d.voando) return;
+        d.voando = false;
+        if (!p.isCreative() && !p.isSpectator()) p.getAbilities().mayfly = false;
+        p.resetFallDistance();
+        Rede.avisar(p, 0);
+    }
+
+    @SubscribeEvent
+    public static void tick(TickEvent.PlayerTickEvent ev) {
+        if (ev.phase != TickEvent.Phase.END || !(ev.player instanceof ServerPlayer p)) return;
+        Dados d = DADOS.get(p.getUUID());
+        if (d == null) return;
+        if (!SombraMod.usando(p) || !p.isAlive()) {
+            soltar(p, d, false);
+            pousar(p, d);
+            d.laser = 0;
+            return;
+        }
+        if (d.voando) p.resetFallDistance();
+
+        if (d.preso != null) {
+            if (!d.preso.isAlive() || d.preso.level() != p.level()) { d.preso = null; Rede.avisar(p, 4); }
+            else {
+                Vec3 alvo = p.getEyePosition().add(p.getLookAngle().scale(d.dist)).subtract(0, d.preso.getBbHeight() / 2, 0);
+                d.preso.setDeltaMovement(alvo.subtract(d.preso.position()).scale(0.4));
+                d.preso.hurtMarked = true;
+                d.preso.resetFallDistance();
+                if (d.preso instanceof FallingBlockEntity f) f.time = 1;
+                p.serverLevel().sendParticles(ParticleTypes.SQUID_INK, d.preso.getX(), d.preso.getY() + d.preso.getBbHeight() / 2,
+                        d.preso.getZ(), 3, 0.4, 0.4, 0.4, 0.01);
+            }
+        }
+
+        if (d.laser > 0) {
+            d.laser--;
+            if (d.laser == 39) som(p, SoundEvents.WARDEN_SONIC_BOOM);
+            if (d.laser < 40) disparar(p, d.laser % 10 == 9); // 4 golpes de 5 = 20
+        }
+    }
+
+    private static void disparar(ServerPlayer p, boolean golpe) {
+        ServerLevel m = p.serverLevel();
+        Vec3 olho = p.getEyePosition();
+        Vec3 fim = m.clip(new ClipContext(olho, olho.add(p.getLookAngle().scale(48)),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getLocation();
+        m.sendParticles(ParticleTypes.LARGE_SMOKE, fim.x, fim.y, fim.z, 6, 0.4, 0.4, 0.4, 0.05);
+        if (!golpe) return;
+        for (LivingEntity e : m.getEntitiesOfClass(LivingEntity.class, new AABB(olho, fim).inflate(1.5),
+                e -> e != p && e.isAlive() && !p.isAlliedTo(e))) {
+            if (e.getBoundingBox().inflate(0.7).clip(olho, fim).isPresent()) {
+                e.invulnerableTime = 0;
+                e.hurt(m.damageSources().indirectMagic(p, p), 5F);
+            }
+        }
+    }
+
+    private static void som(ServerPlayer p, SoundEvent s) {
+        p.level().playSound(null, p.blockPosition(), s, SoundSource.PLAYERS, 1.5F, 0.7F);
+    }
+
+    @SubscribeEvent
+    public static void parar(ServerStoppedEvent e) { DADOS.clear(); }
+}

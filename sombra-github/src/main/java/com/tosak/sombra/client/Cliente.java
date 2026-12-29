@@ -1,0 +1,197 @@
+package com.tosak.sombra.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Axis;
+import com.tosak.sombra.Rede;
+import com.tosak.sombra.SombraMod;
+import dev.kosmx.playerAnim.api.layered.IAnimation;
+import dev.kosmx.playerAnim.api.layered.KeyframeAnimationPlayer;
+import dev.kosmx.playerAnim.api.layered.ModifierLayer;
+import dev.kosmx.playerAnim.minecraftApi.PlayerAnimationAccess;
+import dev.kosmx.playerAnim.minecraftApi.PlayerAnimationRegistry;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.event.InputEvent;
+import net.minecraftforge.client.event.RenderLevelStageEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+
+import java.util.*;
+
+@Mod.EventBusSubscriber(modid = SombraMod.ID, value = Dist.CLIENT)
+public class Cliente {
+    private static final Set<Integer> VOANDO = new HashSet<>(), MOVENDO = new HashSet<>();
+    private static final Map<Integer, Integer> LASER = new HashMap<>(); // id -> ticks restantes
+    private static final Map<String, String> TOCANDO = new HashMap<>();
+    private static boolean voo, pulava, segurava, turbo;
+    private static int toque;
+
+    public static void estado(int id, int tipo) {
+        switch (tipo) {
+            case 0 -> VOANDO.remove(id);
+            case 1 -> VOANDO.add(id);
+            case 2 -> LASER.put(id, 60);
+            case 3 -> MOVENDO.add(id);
+            case 4 -> MOVENDO.remove(id);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void tocar(AbstractClientPlayer p, ResourceLocation camada, String nome) {
+        String chave = p.getUUID() + camada.getPath();
+        var dados = PlayerAnimationAccess.getPlayerAssociatedData(p);
+        var c = (ModifierLayer<IAnimation>) dados.get(camada);
+        if (c == null) return;
+        if (Objects.equals(TOCANDO.get(chave), nome) && (nome == null || c.getAnimation() != null)) return;
+        if (nome == null) { c.setAnimation(null); TOCANDO.remove(chave); return; }
+        var anim = PlayerAnimationRegistry.getAnimation(Registro.id(nome));
+        if (anim != null) { c.setAnimation(new KeyframeAnimationPlayer(anim)); TOCANDO.put(chave, nome); }
+    }
+
+    @SubscribeEvent
+    public static void tick(TickEvent.ClientTickEvent ev) {
+        if (ev.phase != TickEvent.Phase.END) return;
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer eu = mc.player;
+        if (eu == null || mc.level == null) {
+            VOANDO.clear(); MOVENDO.clear(); LASER.clear(); TOCANDO.clear(); voo = false; segurava = false;
+            return;
+        }
+        if (mc.isPaused()) return;
+        boolean veste = SombraMod.usando(eu);
+
+        // telecinesia e laser
+        boolean segura = veste && mc.screen == null && Registro.TELE.isDown();
+        if (segura != segurava) Rede.enviar(segura ? Rede.PEGAR : Rede.SOLTAR);
+        segurava = segura;
+        while (Registro.LASER.consumeClick()) if (veste) Rede.enviar(Rede.LASER);
+
+        // voo: espaço duas vezes liga e desliga
+        boolean pula = mc.screen == null && eu.input.jumping;
+        if (toque > 0) toque--;
+        if (veste && pula && !pulava && !eu.getAbilities().flying) {
+            if (toque > 0) {
+                voo = !voo;
+                Rede.enviar(voo ? Rede.VOAR : Rede.POUSAR);
+                if (voo) eu.setDeltaMovement(0, 0.6, 0);
+                toque = 0;
+            } else toque = 8;
+        }
+        pulava = pula;
+        if (voo && (!veste || !eu.isAlive() || eu.isInWater() || (eu.onGround() && !pula))) {
+            voo = false;
+            Rede.enviar(Rede.POUSAR);
+        }
+        if (voo) {
+            boolean anda = eu.input.forwardImpulse > 0;
+            boolean rapido = anda && (mc.options.keySprint.isDown() || eu.isSprinting());
+            Vec3 alvo = anda ? eu.getLookAngle().scale(rapido ? 2.6 : 0.8) : new Vec3(0, pula ? 0.35 : eu.isShiftKeyDown() ? -0.35 : 0, 0);
+            eu.setDeltaMovement(eu.getDeltaMovement().lerp(alvo, 0.3));
+            if (rapido && !turbo) { // barreira do som
+                eu.playSound(SoundEvents.GENERIC_EXPLODE, 1F, 1.6F);
+                Vec3 v = eu.getLookAngle(), x = v.cross(new Vec3(0, 1, 0)).normalize(), y = x.cross(v);
+                for (int i = 0; i < 48; i++) {
+                    double a = Math.PI * 2 * i / 48;
+                    Vec3 dir = x.scale(Math.cos(a)).add(y.scale(Math.sin(a)));
+                    mc.level.addParticle(ParticleTypes.CLOUD, eu.getX() + dir.x, eu.getY() + 1 + dir.y, eu.getZ() + dir.z,
+                            dir.x * 0.6, dir.y * 0.6, dir.z * 0.6);
+                }
+            }
+            turbo = rapido;
+        } else turbo = false;
+
+        for (AbstractClientPlayer p : mc.level.players()) {
+            boolean usa = SombraMod.usando(p);
+            boolean voa = usa && VOANDO.contains(p.getId());
+            boolean rapido = Math.abs(p.getX() - p.xo) + Math.abs(p.getZ() - p.zo) > 0.25;
+            int laser = LASER.getOrDefault(p.getId(), 0);
+            tocar(p, Registro.CONTORCER, usa && !voa ? "contorcer" : null);
+            tocar(p, Registro.VOO, voa ? (rapido ? "voar" : "pairar") : null);
+            tocar(p, Registro.ACAO, laser > 0 ? "laser" : MOVENDO.contains(p.getId()) ? "mover" : null);
+            if (usa && !p.isInvisible() && !(p == eu && mc.options.getCameraType().isFirstPerson())) {
+                var r = p.getRandom();
+                for (int i = 0; i < 2; i++) {
+                    double a = r.nextDouble() * Math.PI * 2;
+                    mc.level.addParticle(i == 0 ? ParticleTypes.SMOKE : ParticleTypes.SQUID_INK,
+                            p.getX() + Math.cos(a) * 0.6, p.getY() + r.nextDouble() * 1.6, p.getZ() + Math.sin(a) * 0.6, 0, 0.03, 0);
+                }
+            }
+        }
+        LASER.replaceAll((id, t) -> t - 1);
+        LASER.values().removeIf(t -> t <= 0);
+    }
+
+    // botão direito com a telecinesia ativa lança o que está preso
+    @SubscribeEvent
+    public static void clique(InputEvent.InteractionKeyMappingTriggered e) {
+        LocalPlayer eu = Minecraft.getInstance().player;
+        if (e.isUseItem() && eu != null && MOVENDO.contains(eu.getId())) {
+            Rede.enviar(Rede.LANCAR);
+            e.setSwingHand(false);
+            e.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent
+    public static void desenhar(RenderLevelStageEvent ev) {
+        if (ev.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || LASER.isEmpty()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return;
+        float pt = ev.getPartialTick();
+        Vec3 cam = ev.getCamera().getPosition();
+        var buffer = mc.renderBuffers().bufferSource();
+        RenderType tipo = RenderType.entityTranslucentEmissive(Registro.id("textures/armor/branco.png"));
+        LASER.forEach((id, t) -> {
+            if (!(mc.level.getEntity(id) instanceof AbstractClientPlayer p)) return;
+            Vec3 olho = p.getEyePosition(pt), v = p.getViewVector(pt);
+            Vec3 ini = olho.add(v.scale(0.9)).subtract(0, 0.35, 0);
+            Vec3 fim = mc.level.clip(new ClipContext(olho, olho.add(v.scale(48)),
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getLocation();
+            Vec3 d = fim.subtract(ini);
+            PoseStack pose = ev.getPoseStack();
+            pose.pushPose();
+            pose.translate(ini.x - cam.x, ini.y - cam.y, ini.z - cam.z);
+            pose.mulPose(Axis.YP.rotation((float) Math.atan2(d.x, d.z)));
+            pose.mulPose(Axis.XP.rotation((float) -Math.atan2(d.y, Math.hypot(d.x, d.z))));
+            VertexConsumer vc = buffer.getBuffer(tipo);
+            if (t > 40) { // canalizando: esfera negra crescendo nas mãos
+                float s = (60 - t) / 20F * 0.35F;
+                caixa(vc, pose, s, -s, s, 10, 0, 18, 255);
+            } else {
+                float pulso = 1 + 0.12F * (float) Math.sin((t - pt) * 2);
+                float len = (float) d.length();
+                caixa(vc, pose, 0.22F * pulso, 0, len, 0, 0, 0, 255);
+                caixa(vc, pose, 0.42F * pulso, 0, len, 70, 10, 120, 110);
+            }
+            pose.popPose();
+        });
+        buffer.endBatch(tipo);
+    }
+
+    /** Caixa ao longo do eixo Z, de z0 a z1, com meia largura s. */
+    private static void caixa(VertexConsumer vc, PoseStack pose, float s, float z0, float z1, int r, int g, int b, int a) {
+        float[][] c = {{-s, -s}, {s, -s}, {s, s}, {-s, s}};
+        for (int i = 0; i < 4; i++) {
+            float[] u = c[i], w = c[(i + 1) % 4];
+            v(vc, pose, u[0], u[1], z0, r, g, b, a); v(vc, pose, w[0], w[1], z0, r, g, b, a);
+            v(vc, pose, w[0], w[1], z1, r, g, b, a); v(vc, pose, u[0], u[1], z1, r, g, b, a);
+        }
+        for (float z : new float[]{z0, z1}) for (float[] q : c) v(vc, pose, q[0], q[1], z, r, g, b, a);
+    }
+
+    private static void v(VertexConsumer vc, PoseStack pose, float x, float y, float z, int r, int g, int b, int a) {
+        vc.vertex(pose.last().pose(), x, y, z).color(r, g, b, a).uv(0, 0).overlayCoords(OverlayTexture.NO_OVERLAY)
+                .uv2(15728880).normal(pose.last().normal(), 0, 1, 0).endVertex();
+    }
+}
