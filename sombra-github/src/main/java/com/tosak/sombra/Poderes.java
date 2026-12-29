@@ -2,6 +2,9 @@ package com.tosak.sombra;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
@@ -22,8 +25,9 @@ import java.util.*;
 
 public class Poderes {
     private static class Dados {
-        Entity preso; double dist; int laser; long proximoLaser; boolean voando;
+        Entity preso; double dist; int laser; long proximoLaser; boolean voando; long furiaAte, proximaFuria;
     }
+    private static final UUID FORCA = UUID.fromString("2f0f6c1e-9c1a-4d5b-8a2e-5b7d1c3e9a40");
     private static final Map<UUID, Dados> DADOS = new HashMap<>();
 
     static void acao(ServerPlayer p, int acao) {
@@ -35,9 +39,18 @@ public class Poderes {
             case Rede.PEGAR -> pegar(p, d);
             case Rede.LANCAR -> soltar(p, d, true);
             case Rede.VOAR -> { d.voando = true; p.getAbilities().mayfly = true; Rede.avisar(p, 1); }
+            case Rede.FURIA -> {
+                long agora = p.level().getGameTime();
+                if (agora < d.proximaFuria) { aviso(p, "Força sombria em " + ((d.proximaFuria - agora + 19) / 20) + "s"); return; }
+                d.furiaAte = agora + 2400; // 2 min
+                d.proximaFuria = d.furiaAte + 7200; // 6 min depois de acabar
+                aviso(p, "Força sombria: +10 por 2 minutos");
+                som(p, SoundEvents.WARDEN_ROAR);
+            }
             case Rede.LASER -> {
                 long agora = p.level().getGameTime();
-                if (agora < d.proximoLaser || d.laser > 0) return;
+                if (d.laser > 0) return;
+                if (agora < d.proximoLaser) { aviso(p, "Laser em " + ((d.proximoLaser - agora + 19) / 20) + "s"); return; }
                 d.proximoLaser = agora + 160;
                 d.laser = 60; // 20 ticks canalizando + 40 de disparo
                 som(p, SoundEvents.WARDEN_SONIC_CHARGE);
@@ -96,6 +109,11 @@ public class Poderes {
         if (ev.phase != TickEvent.Phase.END || !(ev.player instanceof ServerPlayer p)) return;
         Dados d = DADOS.get(p.getUUID());
         if (d == null) return;
+        var ataque = p.getAttribute(Attributes.ATTACK_DAMAGE);
+        boolean furia = SombraMod.usando(p) && p.level().getGameTime() < d.furiaAte;
+        if (furia && ataque.getModifier(FORCA) == null)
+            ataque.addTransientModifier(new AttributeModifier(FORCA, "Forca sombria", 10, AttributeModifier.Operation.ADDITION));
+        else if (!furia && ataque.getModifier(FORCA) != null) ataque.removeModifier(FORCA);
         if (!SombraMod.usando(p) || !p.isAlive()) {
             soltar(p, d, false);
             pousar(p, d);
@@ -139,6 +157,8 @@ public class Poderes {
             }
         }
     }
+
+    private static void aviso(ServerPlayer p, String s) { p.displayClientMessage(Component.literal(s), true); }
 
     private static void som(ServerPlayer p, SoundEvent s) {
         p.level().playSound(null, p.blockPosition(), s, SoundSource.PLAYERS, 1.5F, 0.7F);

@@ -35,7 +35,9 @@ public class Cliente {
     private static final Map<Integer, Integer> LASER = new HashMap<>(); // id -> ticks restantes
     private static final Map<String, String> TOCANDO = new HashMap<>();
     private static boolean voo, pulava, segurava, turbo;
-    private static int toque;
+    private static int toque, passo, prazo;
+    private static boolean wAntes, usoAntes;
+    private static final Map<Integer, Integer> OCUPADO = new HashMap<>();
 
     public static void estado(int id, int tipo) {
         switch (tipo) {
@@ -77,10 +79,21 @@ public class Cliente {
         segurava = segura;
         while (Registro.LASER.consumeClick()) if (veste) Rede.enviar(Rede.LASER);
 
+        // código: W, botão direito, B (até 2 s entre cada)
+        boolean w = mc.screen == null && mc.options.keyUp.isDown(), uso = mc.screen == null && mc.options.keyUse.isDown();
+        boolean b = false;
+        while (Registro.FURIA.consumeClick()) b = true;
+        if (prazo > 0 && --prazo == 0) passo = 0;
+        if (passo == 2 && b) { if (veste) Rede.enviar(Rede.FURIA); passo = 0; }
+        else if (passo == 1 && uso && !usoAntes) { passo = 2; prazo = 40; }
+        else if (w && !wAntes && passo < 2) { passo = 1; prazo = 40; }
+        wAntes = w;
+        usoAntes = uso;
+
         // voo: espaço duas vezes liga e desliga
         boolean pula = mc.screen == null && eu.input.jumping;
         if (toque > 0) toque--;
-        if (veste && pula && !pulava && !eu.getAbilities().flying) {
+        if (veste && pula && !pulava) {
             if (toque > 0) {
                 voo = !voo;
                 Rede.enviar(voo ? Rede.VOAR : Rede.POUSAR);
@@ -94,21 +107,26 @@ public class Cliente {
             Rede.enviar(Rede.POUSAR);
         }
         if (voo) {
+            if (eu.getAbilities().flying) { eu.getAbilities().flying = false; eu.onUpdateAbilities(); }
             boolean anda = eu.input.forwardImpulse > 0;
             boolean rapido = anda && (mc.options.keySprint.isDown() || eu.isSprinting());
             Vec3 alvo = anda ? eu.getLookAngle().scale(rapido ? 2.6 : 0.8) : new Vec3(0, pula ? 0.35 : eu.isShiftKeyDown() ? -0.35 : 0, 0);
             eu.setDeltaMovement(eu.getDeltaMovement().lerp(alvo, 0.3));
             if (rapido && !turbo) { // barreira do som
-                eu.playSound(SoundEvents.GENERIC_EXPLODE, 1F, 1.6F);
+                eu.playSound(SoundEvents.GENERIC_EXPLODE, 2F, 1.4F);
+                eu.playSound(SoundEvents.WARDEN_SONIC_BOOM, 1.5F, 1.2F);
+                Vec3 frente = eu.getEyePosition().add(eu.getLookAngle().scale(9));
+                mc.level.addParticle(ParticleTypes.SONIC_BOOM, frente.x, frente.y, frente.z, 0, 0, 0);
                 Vec3 v = eu.getLookAngle(), x = v.cross(new Vec3(0, 1, 0)).normalize(), y = x.cross(v);
                 for (int i = 0; i < 48; i++) {
                     double a = Math.PI * 2 * i / 48;
                     Vec3 dir = x.scale(Math.cos(a)).add(y.scale(Math.sin(a)));
-                    mc.level.addParticle(ParticleTypes.CLOUD, eu.getX() + dir.x, eu.getY() + 1 + dir.y, eu.getZ() + dir.z,
+                    mc.level.addParticle(ParticleTypes.CLOUD, frente.x + dir.x * 2, frente.y + dir.y * 2, frente.z + dir.z * 2,
                             dir.x * 0.6, dir.y * 0.6, dir.z * 0.6);
                 }
             }
             turbo = rapido;
+            if (turbo) mc.level.addParticle(ParticleTypes.CLOUD, eu.getX(), eu.getY() + 0.5, eu.getZ(), 0, 0, 0);
         } else turbo = false;
 
         for (AbstractClientPlayer p : mc.level.players()) {
@@ -116,8 +134,14 @@ public class Cliente {
             boolean voa = usa && VOANDO.contains(p.getId());
             boolean rapido = Math.abs(p.getX() - p.xo) + Math.abs(p.getZ() - p.zo) > 0.25;
             int laser = LASER.getOrDefault(p.getId(), 0);
-            tocar(p, Registro.CONTORCER, usa && !voa ? "contorcer" : null);
-            tocar(p, Registro.VOO, voa ? (rapido ? "voar" : "pairar") : null);
+            if (p.swinging || p.isUsingItem()) OCUPADO.put(p.getId(), 8);
+            else OCUPADO.computeIfPresent(p.getId(), (k, t) -> t > 1 ? t - 1 : null);
+            boolean ocupado = OCUPADO.containsKey(p.getId());
+            boolean andando = Math.abs(p.getX() - p.xo) + Math.abs(p.getZ() - p.zo) > 0.01;
+            String voando = p == eu ? (turbo ? "turbo" : eu.input.forwardImpulse > 0 ? "voar" : "pairar")
+                    : rapido ? "voar" : "pairar";
+            tocar(p, Registro.CONTORCER, usa && !voa ? (ocupado || andando ? "contorcer_livre" : "contorcer") : null);
+            tocar(p, Registro.VOO, voa ? (ocupado ? voando + "_livre" : voando) : null);
             tocar(p, Registro.ACAO, laser > 0 ? "laser" : MOVENDO.contains(p.getId()) ? "mover" : null);
             if (usa && !p.isInvisible() && !(p == eu && mc.options.getCameraType().isFirstPerson())) {
                 var r = p.getRandom();
@@ -167,12 +191,12 @@ public class Cliente {
             VertexConsumer vc = buffer.getBuffer(tipo);
             if (t > 40) { // canalizando: esfera negra crescendo nas mãos
                 float s = (60 - t) / 20F * 0.35F;
-                caixa(vc, pose, s, -s, s, 10, 0, 18, 255);
+                caixa(vc, pose, s, -s, s, 0, 0, 0, 255);
             } else {
                 float pulso = 1 + 0.12F * (float) Math.sin((t - pt) * 2);
                 float len = (float) d.length();
                 caixa(vc, pose, 0.22F * pulso, 0, len, 0, 0, 0, 255);
-                caixa(vc, pose, 0.42F * pulso, 0, len, 70, 10, 120, 110);
+                caixa(vc, pose, 0.42F * pulso, 0, len, 0, 0, 0, 120);
             }
             pose.popPose();
         });

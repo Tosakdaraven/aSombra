@@ -13,7 +13,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 import java.util.Optional;
 
 public class Rede {
-    public static final int PEGAR = 0, SOLTAR = 1, LANCAR = 2, LASER = 3, VOAR = 4, POUSAR = 5;
+    public static final int PEGAR = 0, SOLTAR = 1, LANCAR = 2, LASER = 3, VOAR = 4, POUSAR = 5, FURIA = 6;
     private static final SimpleChannel CANAL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(SombraMod.ID, "rede"), () -> "1", "1"::equals, "1"::equals);
 

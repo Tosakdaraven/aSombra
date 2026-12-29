@@ -19,6 +19,7 @@ import org.lwjgl.glfw.GLFW;
 @Mod.EventBusSubscriber(modid = SombraMod.ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 public class Registro {
     static final KeyMapping TELE = tecla("telecinesia", GLFW.GLFW_KEY_G);
+    static final KeyMapping FURIA = tecla("furia", GLFW.GLFW_KEY_B);
     static final KeyMapping LASER = tecla("laser", GLFW.GLFW_KEY_H);
     static final ResourceLocation CONTORCER = id("contorcer"), VOO = id("voo"), ACAO = id("acao");
 
@@ -29,7 +30,7 @@ public class Registro {
     }
 
     @SubscribeEvent
-    public static void teclas(RegisterKeyMappingsEvent e) { e.register(TELE); e.register(LASER); }
+    public static void teclas(RegisterKeyMappingsEvent e) { e.register(TELE); e.register(LASER); e.register(FURIA); }
 
     @SubscribeEvent
     public static void setup(FMLClientSetupEvent e) {
