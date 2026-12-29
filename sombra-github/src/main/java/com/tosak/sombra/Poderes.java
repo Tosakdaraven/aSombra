@@ -18,6 +18,7 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.*;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
@@ -184,18 +185,6 @@ public class Poderes {
         ServerLevel m = p.serverLevel();
         double forca = Math.min(2.6, queda);
         int raio = (int) Math.round(1.5 + forca * 1.4);
-        BlockPos centro = p.blockPosition().below();
-        if (p.mayBuild()) {
-            for (BlockPos pos : BlockPos.betweenClosed(centro.offset(-raio, -2, -raio), centro.offset(raio, 0, raio))) {
-                double dist = Math.sqrt(pos.distSqr(centro));
-                if (dist > raio + 0.5) continue;
-                BlockState estado = m.getBlockState(pos);
-                if (estado.isAir() || estado.hasBlockEntity()) continue;
-                float dureza = estado.getDestroySpeed(m, pos);
-                if (dureza < 0 || dureza > 50) continue;
-                m.destroyBlock(pos.immutable(), true, p);
-            }
-        }
         for (LivingEntity e : m.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(raio + 3),
                 e -> e != p && e.isAlive())) {
             Vec3 empurrao = e.position().subtract(p.position());
@@ -273,6 +262,19 @@ public class Poderes {
 
     private static void som(ServerPlayer p, SoundEvent s) {
         p.level().playSound(null, p.blockPosition(), s, SoundSource.PLAYERS, 1.5F, 0.7F);
+    }
+
+    /** Voando com o peitoral, lava e fogo não machucam: dá para voar por dentro da lava. */
+    @SubscribeEvent
+    public static void lava(LivingAttackEvent e) {
+        if (!(e.getEntity() instanceof ServerPlayer p)) return;
+        Dados d = DADOS.get(p.getUUID());
+        if (d == null || !d.voando || !SombraMod.usando(p)) return;
+        String tipo = e.getSource().getMsgId();
+        if (tipo.equals("lava") || tipo.equals("inFire") || tipo.equals("onFire") || tipo.equals("hotFloor")) {
+            e.setCanceled(true);
+            p.clearFire();
+        }
     }
 
     @SubscribeEvent

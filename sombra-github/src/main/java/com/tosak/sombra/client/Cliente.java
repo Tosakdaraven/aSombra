@@ -121,8 +121,10 @@ public class Cliente {
             } else toque = 8;
         }
         pulava = pula;
+        boolean sonico = voo && eu.input.forwardImpulse > 0
+                && (mc.options.keySprint.isDown() || eu.isSprinting());
         if (voo && eu.onGround() && velYAnterior < -0.45) Rede.enviar(Rede.IMPACTO);
-        if (voo && (!veste || !eu.isAlive() || eu.isInWater() || (eu.onGround() && !pula))) {
+        if (voo && (!veste || !eu.isAlive() || (eu.onGround() && !pula && !sonico))) {
             voo = false;
             Rede.enviar(Rede.POUSAR);
         }
@@ -131,7 +133,9 @@ public class Cliente {
             boolean anda = eu.input.forwardImpulse > 0;
             boolean rapido = anda && (mc.options.keySprint.isDown() || eu.isSprinting());
             Vec3 alvo = anda ? eu.getLookAngle().scale(rapido ? 2.6 : 0.8) : new Vec3(0, pula ? 0.35 : eu.isShiftKeyDown() ? -0.35 : 0, 0);
-            eu.setDeltaMovement(eu.getDeltaMovement().lerp(alvo, 0.3));
+            boolean fluido = eu.isInWater() || eu.isInLava();
+            eu.setDeltaMovement(eu.getDeltaMovement().lerp(alvo, fluido ? 0.65 : 0.3));
+            if (rapido) eu.setOnGround(false); // na velocidade sonica nao pousa nem anda no chao
             if (rapido && !turbo) { // barreira do som
                 eu.playSound(SoundEvents.GENERIC_EXPLODE, 2F, 1.4F);
                 eu.playSound(SoundEvents.WARDEN_SONIC_BOOM, 1.5F, 1.2F);
