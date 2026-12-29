@@ -18,11 +18,14 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
+import net.minecraftforge.client.event.RenderPlayerEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -37,6 +40,9 @@ public class Cliente {
     private static boolean voo, pulava, segurava, turbo;
     private static int toque, passo, prazo;
     private static boolean wAntes, usoAntes;
+    private static double velYAnterior;
+    private static final Map<Integer, float[]> INCLINACAO = new HashMap<>();
+    private static final Set<Integer> INCLINADOS = new HashSet<>();
     private static final Map<Integer, Integer> OCUPADO = new HashMap<>();
 
     public static void estado(int id, int tipo) {
@@ -102,6 +108,7 @@ public class Cliente {
             } else toque = 8;
         }
         pulava = pula;
+        if (voo && eu.onGround() && velYAnterior < -0.45) Rede.enviar(Rede.IMPACTO);
         if (voo && (!veste || !eu.isAlive() || eu.isInWater() || (eu.onGround() && !pula))) {
             voo = false;
             Rede.enviar(Rede.POUSAR);
@@ -115,7 +122,7 @@ public class Cliente {
             if (rapido && !turbo) { // barreira do som
                 eu.playSound(SoundEvents.GENERIC_EXPLODE, 2F, 1.4F);
                 eu.playSound(SoundEvents.WARDEN_SONIC_BOOM, 1.5F, 1.2F);
-                Vec3 frente = eu.getEyePosition().add(eu.getLookAngle().scale(9));
+                Vec3 frente = eu.getEyePosition().subtract(eu.getLookAngle().scale(2.5));
                 mc.level.addParticle(ParticleTypes.SONIC_BOOM, frente.x, frente.y, frente.z, 0, 0, 0);
                 Vec3 v = eu.getLookAngle(), x = v.cross(new Vec3(0, 1, 0)).normalize(), y = x.cross(v);
                 for (int i = 0; i < 48; i++) {
@@ -140,6 +147,13 @@ public class Cliente {
             boolean andando = Math.abs(p.getX() - p.xo) + Math.abs(p.getZ() - p.zo) > 0.01;
             String voando = p == eu ? (turbo ? "turbo" : eu.input.forwardImpulse > 0 ? "voar" : "pairar")
                     : rapido ? "voar" : "pairar";
+            // corpo acompanha o olhar: olhando pra cima sobe de pe, pra baixo mergulha de cabeca
+            float[] inc = INCLINACAO.computeIfAbsent(p.getId(), k -> new float[2]);
+            inc[0] = inc[1];
+            boolean avancando = p == eu ? (voo && eu.input.forwardImpulse > 0)
+                    : voa && Math.abs(p.getX() - p.xo) + Math.abs(p.getZ() - p.zo) + Math.abs(p.getY() - p.yo) > 0.25;
+            float alvoInc = voa && avancando ? Mth.clamp(p.getXRot(), -90, 90) : 0;
+            inc[1] += (alvoInc - inc[1]) * 0.25F;
             tocar(p, Registro.CONTORCER, usa && !voa ? (ocupado || andando ? "contorcer_livre" : "contorcer") : null);
             tocar(p, Registro.VOO, voa ? (ocupado ? voando + "_livre" : voando) : null);
             tocar(p, Registro.ACAO, laser > 0 ? "laser" : MOVENDO.contains(p.getId()) ? "mover" : null);
@@ -152,8 +166,32 @@ public class Cliente {
                 }
             }
         }
+        velYAnterior = eu.getDeltaMovement().y;
         LASER.replaceAll((id, t) -> t - 1);
         LASER.values().removeIf(t -> t <= 0);
+    }
+
+    @SubscribeEvent
+    public static void antesDeDesenhar(RenderPlayerEvent.Pre ev) {
+        Player p = ev.getEntity();
+        float[] inc = INCLINACAO.get(p.getId());
+        if (inc == null) return;
+        float ang = Mth.lerp(ev.getPartialTick(), inc[0], inc[1]);
+        if (Math.abs(ang) < 1) return;
+        float yaw = Mth.rotLerp(ev.getPartialTick(), p.yBodyRotO, p.yBodyRot);
+        PoseStack pose = ev.getPoseStack();
+        pose.pushPose();
+        pose.translate(0, 0.9, 0);
+        pose.mulPose(Axis.YP.rotationDegrees(-yaw));
+        pose.mulPose(Axis.XP.rotationDegrees(ang));
+        pose.mulPose(Axis.YP.rotationDegrees(yaw));
+        pose.translate(0, -0.9, 0);
+        INCLINADOS.add(p.getId());
+    }
+
+    @SubscribeEvent
+    public static void depoisDeDesenhar(RenderPlayerEvent.Post ev) {
+        if (INCLINADOS.remove(ev.getEntity().getId())) ev.getPoseStack().popPose();
     }
 
     // botão direito com a telecinesia ativa lança o que está preso
@@ -175,7 +213,7 @@ public class Cliente {
         float pt = ev.getPartialTick();
         Vec3 cam = ev.getCamera().getPosition();
         var buffer = mc.renderBuffers().bufferSource();
-        RenderType tipo = RenderType.entityTranslucentEmissive(Registro.id("textures/armor/branco.png"));
+        RenderType tipo = RenderType.entityTranslucent(Registro.id("textures/armor/branco.png"));
         LASER.forEach((id, t) -> {
             if (!(mc.level.getEntity(id) instanceof AbstractClientPlayer p)) return;
             Vec3 olho = p.getEyePosition(pt), v = p.getViewVector(pt);
@@ -195,8 +233,8 @@ public class Cliente {
             } else {
                 float pulso = 1 + 0.12F * (float) Math.sin((t - pt) * 2);
                 float len = (float) d.length();
+                caixa(vc, pose, 0.42F * pulso, 0, len, 0, 0, 0, 110);
                 caixa(vc, pose, 0.22F * pulso, 0, len, 0, 0, 0, 255);
-                caixa(vc, pose, 0.42F * pulso, 0, len, 0, 0, 0, 120);
             }
             pose.popPose();
         });
@@ -210,8 +248,13 @@ public class Cliente {
             float[] u = c[i], w = c[(i + 1) % 4];
             v(vc, pose, u[0], u[1], z0, r, g, b, a); v(vc, pose, w[0], w[1], z0, r, g, b, a);
             v(vc, pose, w[0], w[1], z1, r, g, b, a); v(vc, pose, u[0], u[1], z1, r, g, b, a);
+            v(vc, pose, w[0], w[1], z0, r, g, b, a); v(vc, pose, u[0], u[1], z0, r, g, b, a);
+            v(vc, pose, u[0], u[1], z1, r, g, b, a); v(vc, pose, w[0], w[1], z1, r, g, b, a);
         }
-        for (float z : new float[]{z0, z1}) for (float[] q : c) v(vc, pose, q[0], q[1], z, r, g, b, a);
+        for (float z : new float[]{z0, z1}) {
+            for (float[] q : c) v(vc, pose, q[0], q[1], z, r, g, b, a);
+            for (int i = 3; i >= 0; i--) v(vc, pose, c[i][0], c[i][1], z, r, g, b, a);
+        }
     }
 
     private static void v(VertexConsumer vc, PoseStack pose, float x, float y, float z, int r, int g, int b, int a) {

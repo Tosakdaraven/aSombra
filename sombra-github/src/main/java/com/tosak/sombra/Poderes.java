@@ -26,6 +26,7 @@ import java.util.*;
 public class Poderes {
     private static class Dados {
         Entity preso; double dist; int laser; long proximoLaser; boolean voando; long furiaAte, proximaFuria;
+        double yAnterior = Double.NaN, dyAnterior; long pousouEm = -999, proximoImpacto;
     }
     private static final UUID FORCA = UUID.fromString("2f0f6c1e-9c1a-4d5b-8a2e-5b7d1c3e9a40");
     private static final Map<UUID, Dados> DADOS = new HashMap<>();
@@ -34,6 +35,7 @@ public class Poderes {
         Dados d = DADOS.computeIfAbsent(p.getUUID(), k -> new Dados());
         if (acao == Rede.SOLTAR) { soltar(p, d, false); return; }
         if (acao == Rede.POUSAR) { pousar(p, d); return; }
+        if (acao == Rede.IMPACTO) { impacto(p, d); return; }
         if (!SombraMod.usando(p) || p.isSpectator()) return;
         switch (acao) {
             case Rede.PEGAR -> pegar(p, d);
@@ -99,6 +101,7 @@ public class Poderes {
     private static void pousar(ServerPlayer p, Dados d) {
         if (!d.voando) return;
         d.voando = false;
+        d.pousouEm = p.level().getGameTime();
         if (!p.isCreative() && !p.isSpectator()) p.getAbilities().mayfly = false;
         p.resetFallDistance();
         Rede.avisar(p, 0);
@@ -121,6 +124,8 @@ public class Poderes {
             return;
         }
         if (d.voando) p.resetFallDistance();
+        if (!Double.isNaN(d.yAnterior)) d.dyAnterior = p.getY() - d.yAnterior;
+        d.yAnterior = p.getY();
 
         if (d.preso != null) {
             if (!d.preso.isAlive() || d.preso.level() != p.level()) { d.preso = null; Rede.avisar(p, 4); }
@@ -147,7 +152,7 @@ public class Poderes {
         Vec3 olho = p.getEyePosition();
         Vec3 fim = m.clip(new ClipContext(olho, olho.add(p.getLookAngle().scale(48)),
                 ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getLocation();
-        m.sendParticles(ParticleTypes.LARGE_SMOKE, fim.x, fim.y, fim.z, 6, 0.4, 0.4, 0.4, 0.05);
+        m.sendParticles(ParticleTypes.SQUID_INK, fim.x, fim.y, fim.z, 8, 0.3, 0.3, 0.3, 0.05);
         if (!golpe) return;
         for (LivingEntity e : m.getEntitiesOfClass(LivingEntity.class, new AABB(olho, fim).inflate(1.5),
                 e -> e != p && e.isAlive() && !p.isAlliedTo(e))) {
@@ -156,6 +161,44 @@ public class Poderes {
                 e.hurt(m.damageSources().indirectMagic(p, p), 5F);
             }
         }
+    }
+
+    /** Mergulho voando direto no chão: impacto que quebra blocos e empurra quem estiver perto. */
+    private static void impacto(ServerPlayer p, Dados d) {
+        long agora = p.level().getGameTime();
+        if (agora < d.proximoImpacto) return;
+        if (!d.voando && agora - d.pousouEm > 10) return;
+        double queda = -d.dyAnterior;
+        if (queda < 0.45) return;
+        d.proximoImpacto = agora + 20;
+        ServerLevel m = p.serverLevel();
+        double forca = Math.min(2.6, queda);
+        int raio = (int) Math.round(1.5 + forca * 1.4);
+        BlockPos centro = p.blockPosition().below();
+        if (p.mayBuild()) {
+            for (BlockPos pos : BlockPos.betweenClosed(centro.offset(-raio, -2, -raio), centro.offset(raio, 0, raio))) {
+                double dist = Math.sqrt(pos.distSqr(centro));
+                if (dist > raio + 0.5) continue;
+                BlockState estado = m.getBlockState(pos);
+                if (estado.isAir() || estado.hasBlockEntity()) continue;
+                float dureza = estado.getDestroySpeed(m, pos);
+                if (dureza < 0 || dureza > 50) continue;
+                m.destroyBlock(pos.immutable(), true, p);
+            }
+        }
+        for (LivingEntity e : m.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(raio + 3),
+                e -> e != p && e.isAlive())) {
+            Vec3 empurrao = e.position().subtract(p.position());
+            double dist = Math.max(0.5, empurrao.length());
+            e.setDeltaMovement(empurrao.normalize().scale(forca * 3.5 / dist).add(0, 0.45, 0));
+            e.hurtMarked = true;
+            e.hurt(m.damageSources().playerAttack(p), (float) (4 + forca * 5));
+        }
+        m.sendParticles(ParticleTypes.EXPLOSION, p.getX(), p.getY() + 0.3, p.getZ(), 3, 1, 0.3, 1, 0);
+        m.sendParticles(ParticleTypes.SQUID_INK, p.getX(), p.getY() + 0.5, p.getZ(), 60, raio * 0.6, 0.5, raio * 0.6, 0.12);
+        som(p, SoundEvents.GENERIC_EXPLODE);
+        som(p, SoundEvents.ANVIL_LAND);
+        p.resetFallDistance();
     }
 
     private static void aviso(ServerPlayer p, String s) { p.displayClientMessage(Component.literal(s), true); }
